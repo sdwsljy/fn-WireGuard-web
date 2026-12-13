@@ -1,0 +1,15 @@
+[
+    {
+        "stepTitle": "升级说明",
+        "items": [
+            {
+                "type": "tips",
+                "helpText": "升级会重启管理服务并保留全部配置、客户端与密钥。"
+            },
+            {
+                "type": "tips",
+                "helpText": "已部署的 WireGuard 容器不会被重启，在线隧道不会因升级管理界面而中断。"
+            }
+        ]
+    }
+]

@@ -1,0 +1,40 @@
+# fn-wg-web 的 Docker Compose 编排（官方 Docker 应用模板样式）。
+#
+# 该文件随应用包安装到 ${TRIM_APPDEST}/docker/，并在 config/resource 里以
+# docker-project 声明，因此：
+#   * 应用中心「启动 / 停止」会由 fnOS 对本项目执行 compose up / down；
+#   * 应用启动时容器会自动被拉起（restart: unless-stopped 也会兜底）。
+#
+# 所有可变量来自同目录下的 .env（由 wg-manager.py 在部署/启动时生成），
+# 未生成时使用下面的默认值，保证「装了就能起来」。
+services:
+  wireguard:
+    image: "${WG_IMAGE:-linuxserver/wireguard:latest}"
+    container_name: "${WG_CONTAINER_NAME:-wireguard}"
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    environment:
+      # 容器内必须以 root 运行 wg-quick（需要 NET_ADMIN），这里固定 PUID/PGID=0。
+      # 容器写入挂载目录的文件属主也会是 root，wg-manager.py 通过 docker cp 写入
+      # 并在启动后把属主交还应用用户（0.6.5 起）。
+      PUID: "0"
+      PGID: "0"
+      TZ: "${WG_TZ:-Asia/Shanghai}"
+      SERVERURL: "${WG_ENDPOINT:-auto}"
+      SERVERPORT: "${WG_PORT:-51820}"
+      PEERS: "0"
+      PEERDNS: "${WG_DNS:-auto}"
+      INTERNAL_SUBNET: "${WG_SUBNET:-10.13.13.0/24}"
+      ALLOWEDIPS: "0.0.0.0/0, ::/0"
+      PERSISTENTKEEPALIVE_PEERS: ""
+      LOG_CONFS: "false"
+    ports:
+      - "${WG_PORT:-51820}:51820/udp"
+    volumes:
+      - "${WG_CONFIG_DIR:-/var/apps/fn-wg-web/var/wireguard}:/config"
+      - "${WG_MODULES_PATH:-/lib/modules}:/lib/modules:ro"
+    sysctls:
+      net.ipv4.conf.all.src_valid_mark: "1"
+      net.ipv4.ip_forward: "1"

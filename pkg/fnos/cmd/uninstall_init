@@ -1,7 +1,16 @@
 #!/bin/bash
-# 卸载前检查：若存在在线客户端将提示
-# 按优先级依次检查官方持久卷（TRIM_PKGVAR）与旧运行目录
+# 卸载前处理：
+#   1) 若存在在线客户端，提示删除后客户端会失效；
+#   2) 若用户在向导中明确选择「删除全部配置与密钥」(wizard_keep_data=delete)，
+#      则停止管理服务并调用 wg-manager.py --purge-data 清理：
+#      WireGuard 容器、应用登记过的配置目录、state.json 与日志。
+#      默认 keep：只提示，不删除任何数据（交由 uninstall_callback 做温和清理）。
+set -u
+
 DATA_DIR="${TRIM_PKGVAR:-/var/apps/fn-wg-web/var}"
+APPDEST="${TRIM_APPDEST:-/usr/local/apps/@appcenter/fn-wg-web/target}"
+APPDIR="$(cd "$APPDEST/.." 2>/dev/null && pwd || echo "$APPDEST")"
+
 STATE_FILE=""
 if [ -f "$DATA_DIR/state.json" ]; then
     STATE_FILE="$DATA_DIR/state.json"
@@ -9,9 +18,30 @@ elif [ -f /usr/fn-wg-web/state.json ]; then
     STATE_FILE="/usr/fn-wg-web/state.json"
 fi
 if [ -n "$STATE_FILE" ]; then
-    count=$(python3 -c "import json;print(len(json.load(open('$STATE_FILE')).get('peers',[])))" 2>/dev/null)
+    count=$(python3 -c "import json,sys;print(len(json.load(open(sys.argv[1])).get('peers',[])))" "$STATE_FILE" 2>/dev/null)
     if [ -n "$count" ] && [ "$count" -gt 0 ] 2>/dev/null; then
         echo "当前有 ${count} 个 WireGuard 客户端，卸载后这些客户端将全部失效！"
     fi
 fi
+
+if [ "${wizard_keep_data:-keep}" = "delete" ]; then
+    echo "[fn-wg-web] 按卸载选项删除应用数据（容器、配置目录、密钥与日志）"
+    MAIN="$APPDIR/cmd/main"
+    if [ -x "$MAIN" ]; then
+        "$MAIN" stop >/dev/null 2>&1 || true
+    fi
+    if [ -f "$APPDEST/wg-manager.py" ] && command -v python3 >/dev/null 2>&1; then
+        if python3 "$APPDEST/wg-manager.py" --purge-data 2>&1 | tail -n 20; then
+            echo "[fn-wg-web] 已删除应用数据"
+        else
+            echo "[fn-wg-web] 警告: 清理数据未完全成功，请检查 $DATA_DIR 与容器 fn-wg-web"
+        fi
+    else
+        echo "[fn-wg-web] 警告: 未找到 wg-manager.py，跳过数据清理；如需彻底清理请手动删除 $DATA_DIR"
+    fi
+    if [ -n "${TRIM_TEMP_LOGFILE:-}" ]; then
+        echo "[fn-wg-web] 已按用户选择删除应用数据" >>"$TRIM_TEMP_LOGFILE" 2>/dev/null || true
+    fi
+fi
+
 exit 0

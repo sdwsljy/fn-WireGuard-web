@@ -13,6 +13,14 @@ build/
 .venv/
 venv/
 
+# 签名材料（证书私钥绝不入库）
+*.key
+*.pem
+*.p12
+*.pfx
+*.csr
+证书/
+
 # 系统文件
 .DS_Store
 Thumbs.db

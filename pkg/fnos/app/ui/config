@@ -4,13 +4,16 @@
         {
             "title": "WireGuard 管理器",
             "desc": "WireGuard 服务端可视化管理",
-            "icon": "images/icon.png",
+            "icon": "images/icon_{0}.png",
             "type": "iframe",
             "protocol": "",
             "gatewayPrefix": "/app/fn-wg-web",
             "gatewaySocket": "app.sock",
             "url": "/app/fn-wg-web",
-            "allUsers": true
+            "allUsers": false,
+            "control": {
+                "accessPerm": "readonly"
+            }
         }
     }
 }

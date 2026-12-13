@@ -1,0 +1,27 @@
+[
+    {
+        "stepTitle": "卸载选项",
+        "items": [
+            {
+                "type": "tips",
+                "helpText": "卸载会停止管理服务与 WireGuard 容器。以下选项决定是否保留应用数据（配置、客户端与密钥）。"
+            },
+            {
+                "type": "radio",
+                "field": "wizard_keep_data",
+                "label": "应用数据",
+                "initValue": "keep",
+                "options": [
+                    {
+                        "label": "保留配置与密钥（推荐，重装后可继续使用）",
+                        "value": "keep"
+                    },
+                    {
+                        "label": "删除全部配置与密钥（不可恢复）",
+                        "value": "delete"
+                    }
+                ]
+            }
+        ]
+    }
+]

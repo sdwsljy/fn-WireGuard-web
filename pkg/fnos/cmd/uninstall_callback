@@ -4,17 +4,115 @@
 #     容器继续运行，客户端配置继续有效。
 #   - 应用内提供「卸载并删除全部数据」按钮，由用户主动决定是否彻底清理。
 #   - 程序文件由官方卸载流程从 TRIM_APPDEST 清理，无需手动删除。
-#   - 本脚本只做：停止管理服务、清理旧版本遗留运行目录与日志、
+#   - 本脚本只做：停止管理服务、把旧版本遗留运行目录整体改名备份（绝不 rm -rf）、
 #                清理官方持久卷内的运行日志（state.json 不删，用户下次重装自动复用）。
 set -u
 LEGACY_DIR="/usr/fn-wg-web"
 DATA_DIR="${TRIM_PKGVAR:-/var/apps/fn-wg-web/var}"
+APPDEST="${TRIM_APPDEST:-/usr/local/apps/@appcenter/fn-wg-web/target}"
+SOCKET="${WG_SOCKET:-$APPDEST/app.sock}"
+PID_FILE="$DATA_DIR/wg-manager.pid"
 
-# 1. 停止管理服务
-pkill -f "wg-manager.py" 2>/dev/null || true
+# 同时输出到 stdout 与生命周期日志（TRIM_TEMP_LOGFILE）
+_log() {
+    echo "$1"
+    if [ -n "${TRIM_TEMP_LOGFILE:-}" ]; then
+        echo "$1" >>"$TRIM_TEMP_LOGFILE" 2>/dev/null || true
+    fi
+}
 
-# 2. 清理旧版本遗留运行目录（wireguard 容器与映射目录保留）
-rm -rf "$LEGACY_DIR" 2>/dev/null || true
+# 精确匹配管理进程（python3 + wg-manager.py + 本实例 socket），避免误杀其它 python 进程
+_manager_pids() {
+    pgrep -f "python3 .*wg-manager\.py --socket ${SOCKET}" 2>/dev/null || true
+}
+
+# 目录条目数 / 字节数（du -sb 不可用时退化为 du -sk；两端用同一口径即可比较）
+_count_entries() {
+    find "$1" 2>/dev/null | wc -l | tr -d ' '
+}
+_dir_bytes() {
+    local n
+    n=$(du -sb "$1" 2>/dev/null | cut -f1)
+    if [ -z "$n" ]; then
+        n=$(du -sk "$1" 2>/dev/null | cut -f1)
+    fi
+    echo "${n:-}"
+}
+
+# 1. 停止管理服务：pidfile 优先，其次精确 pgrep；TERM → 最多等 10 秒 → KILL
+#    （不再使用裸 pkill -f "wg-manager.py"，避免误杀同名/相似命令行进程）
+stop_pids=""
+if [ -f "$PID_FILE" ]; then
+    pid=$(cat "$PID_FILE" 2>/dev/null | tr -dc '0-9' || true)
+    if [ -n "$pid" ] && _manager_pids | grep -qx "$pid"; then
+        stop_pids="$pid"
+    fi
+fi
+if [ -z "$stop_pids" ]; then
+    stop_pids=$(_manager_pids | tr '\n' ' ')
+fi
+if [ -z "$stop_pids" ]; then
+    # 兜底：socket 路径与安装时不一致时，仍只限定本应用脚本名，不碰其它 python 进程
+    stop_pids=$(pgrep -f "python3 .*wg-manager\.py" 2>/dev/null | tr '\n' ' ')
+fi
+if [ -n "$stop_pids" ]; then
+    for pid in $stop_pids; do
+        kill -TERM "$pid" 2>/dev/null || true
+    done
+    i=0
+    while [ "$i" -lt 10 ]; do
+        alive=0
+        for pid in $stop_pids; do
+            if kill -0 "$pid" 2>/dev/null; then
+                alive=1
+            fi
+        done
+        [ "$alive" -eq 0 ] && break
+        sleep 1
+        i=$((i + 1))
+    done
+    for pid in $stop_pids; do
+        if kill -0 "$pid" 2>/dev/null; then
+            kill -KILL "$pid" 2>/dev/null || true
+        fi
+    done
+fi
+rm -f "$PID_FILE" 2>/dev/null || true
+rm -f "$SOCKET" 2>/dev/null || true
+
+# 2. 旧版本遗留运行目录：整体改名备份，绝不 rm -rf（可能含唯一的 state.json）
+#    wireguard 容器与映射目录始终保留。
+if [ ! -e "$LEGACY_DIR" ]; then
+    _log "[fn-wg-web] 无旧版运行目录 $LEGACY_DIR，跳过备份"
+elif ! mkdir -p "$DATA_DIR" 2>/dev/null; then
+    _log "[fn-wg-web] 警告: 无法创建备份父目录 $DATA_DIR，保留旧运行目录原样: $LEGACY_DIR"
+else
+    backup="$DATA_DIR/legacy-backup-$(date +%Y%m%d%H%M%S)"
+    [ -e "$backup" ] && backup="${backup}-$$"
+    if mv "$LEGACY_DIR" "$backup" 2>/dev/null && [ -d "$backup" ]; then
+        _log "[fn-wg-web] 旧运行目录已整体备份到: $backup"
+    else
+        # 跨分区等导致 mv 失败：退化为 cp -a，并用「条目数 + 字节数」双重校验后才删除源
+        mkdir -p "$backup" 2>/dev/null || true
+        cp -a "$LEGACY_DIR/." "$backup/" 2>/dev/null || true
+        src_count=$(_count_entries "$LEGACY_DIR")
+        dst_count=$(_count_entries "$backup")
+        src_bytes=$(_dir_bytes "$LEGACY_DIR")
+        dst_bytes=$(_dir_bytes "$backup")
+        if [ -n "$src_count" ] && [ "$src_count" = "$dst_count" ] \
+            && [ -n "$src_bytes" ] && [ "$src_bytes" = "$dst_bytes" ]; then
+            _log "[fn-wg-web] 旧运行目录已复制备份到: $backup（条目 $dst_count，${dst_bytes} 字节，双重校验一致）"
+            # 校验通过后逐个删除源文件，不使用 rm -rf 删除非空目录
+            find "$LEGACY_DIR" -type f -delete 2>/dev/null || true
+            find "$LEGACY_DIR" -depth -type d -empty -delete 2>/dev/null || true
+            if [ -e "$LEGACY_DIR" ]; then
+                _log "[fn-wg-web] 提示: 旧目录仍有非普通文件残留，保留原样: $LEGACY_DIR"
+            fi
+        else
+            _log "[fn-wg-web] 警告: 复制备份校验不一致（条目 $src_count/$dst_count，字节 ${src_bytes:-?}/${dst_bytes:-?}），保留旧目录原样: $LEGACY_DIR（不完整备份: $backup）"
+        fi
+    fi
+fi
 rm -f /etc/sysctl.d/99-fn-wg-web.conf 2>/dev/null || true
 
 # 3. 清理日志文件：兼容 PKGVAR 下的新位置（0.3.7+）与历史 /var/log 下的位置

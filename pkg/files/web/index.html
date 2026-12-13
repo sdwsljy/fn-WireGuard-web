@@ -3,13 +3,38 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>WireGuard 管理器</title>
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="same-origin">
+<title>WireGuard 控制台</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 
-<header class="topbar">
-  <div class="topbar-inner">
+<!-- ================= 登录闸门（仅在启用密码且未登录时显示） ================= -->
+<div id="loginGate" class="gate" hidden>
+  <form id="loginForm" class="gate-card" novalidate>
+    <div class="gate-logo" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 3v6"/><circle cx="12" cy="12" r="3"/><path d="M12 15v6"/>
+        <path d="M5.6 5.6l4.2 4.2"/><path d="M18.4 5.6l-4.2 4.2"/><path d="M5.6 18.4l4.2-4.2"/><path d="M18.4 18.4l-4.2-4.2"/>
+      </svg>
+    </div>
+    <h1>WireGuard 控制台</h1>
+    <p class="muted" id="loginDesc">输入管理密码以继续</p>
+    <div class="field">
+      <label for="loginPassword">管理密码</label>
+      <input id="loginPassword" type="password" autocomplete="current-password" placeholder="请输入管理密码" required>
+    </div>
+    <p class="form-error" id="loginError" role="alert" hidden></p>
+    <button type="submit" id="loginSubmit" class="btn btn-primary btn-block">登录</button>
+    <p class="muted tiny" style="margin-top:14px">忘记密码？在 NAS 终端执行
+      <code>python3 /var/apps/fn-wg-web/target/wg-manager.py --reset-auth</code> 可清除密码。</p>
+  </form>
+</div>
+
+<!-- ================= 主应用 ================= -->
+<div id="app" class="app" hidden>
+  <aside class="sidebar" id="sidebar" aria-label="主导航">
     <div class="brand">
       <div class="brand-logo" aria-hidden="true">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -17,269 +42,369 @@
           <path d="M5.6 5.6l4.2 4.2"/><path d="M18.4 5.6l-4.2 4.2"/><path d="M5.6 18.4l4.2-4.2"/><path d="M18.4 18.4l-4.2-4.2"/>
         </svg>
       </div>
-      <div>
-        <h1>WireGuard 管理器</h1>
-        <p class="sub">fnOS 可视化 VPN 管理 · <span id="ver">v-</span></p>
+      <div class="brand-text">
+        <strong>WireGuard</strong>
+        <span class="muted tiny" id="versionText">控制台</span>
       </div>
     </div>
-    <div class="topbar-right">
-      <div id="statusBadge" class="badge badge-pending">
-        <span class="dot"></span><span class="badge-text">检测中</span>
+
+    <nav class="nav">
+      <button type="button" class="nav-item on" data-view="overview">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+        <span>概览</span>
+      </button>
+      <button type="button" class="nav-item" data-view="peers">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="12" rx="2"/><path d="M7 20h10"/><path d="M12 16v4"/></svg>
+        <span>客户端</span>
+        <span class="nav-count" id="navPeerCount">0</span>
+      </button>
+      <button type="button" class="nav-item" data-view="settings">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3"/><path d="M1 14h6M9 8h6M17 16h6"/></svg>
+        <span>网络设置</span>
+      </button>
+      <button type="button" class="nav-item" data-view="container">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><path d="M3.3 7 12 12l8.7-5M12 22V12"/></svg>
+        <span>容器</span>
+      </button>
+      <button type="button" class="nav-item" data-view="security">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+        <span>安全与备份</span>
+      </button>
+    </nav>
+
+    <div class="sidebar-foot">
+      <div class="side-status" id="sideStatus">
+        <span class="dot"></span><span id="sideStatusText">检测中</span>
       </div>
-      <button id="refreshBtn" class="btn btn-ghost btn-icon" title="刷新" aria-label="刷新">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
-      </button>
-      <button id="logoutBtn" class="btn btn-ghost btn-icon hidden" title="退出登录" aria-label="退出登录">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg>
-      </button>
+      <button type="button" id="logoutBtn" class="btn btn-ghost btn-block hidden">退出登录</button>
     </div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <button type="button" id="menuBtn" class="btn btn-icon btn-ghost" aria-label="展开菜单" aria-expanded="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+      </button>
+      <h2 id="viewTitle">概览</h2>
+      <div class="topbar-right">
+        <span class="tag" id="modeTag">-</span>
+        <span class="pill" id="statusPill"><i></i><span id="statusText">检测中</span></span>
+        <button type="button" id="refreshBtn" class="btn btn-icon btn-ghost" title="刷新" aria-label="刷新数据">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <main class="views" id="views">
+
+      <!-- ---------------- 概览 ---------------- -->
+      <section class="view on" data-view="overview" aria-labelledby="viewTitle">
+        <div class="banner banner-info hidden" id="initBanner" role="status">
+          <span class="banner-icon" aria-hidden="true">i</span>
+          <span class="banner-text" id="initBannerText">服务器尚未初始化。填写连接地址、端口与内网网段后点击「完成初始化」，即可开始创建客户端。</span>
+          <button type="button" class="btn btn-sm btn-primary" id="initBannerBtn">开始初始化</button>
+        </div>
+        <div class="banner banner-warn hidden" id="secBanner" role="alert">
+          <span class="banner-icon" aria-hidden="true">!</span>
+          <span class="banner-text" id="secBannerText"></span>
+          <button type="button" class="btn btn-sm" id="secBannerBtn">去设置密码</button>
+        </div>
+
+        <div class="stats">
+          <div class="stat">
+            <span class="stat-label">运行状态</span>
+            <span class="stat-value" id="statState">-</span>
+            <span class="stat-sub" id="statStateSub">-</span>
+          </div>
+          <div class="stat">
+            <span class="stat-label">在线客户端</span>
+            <span class="stat-value" id="statOnline">0</span>
+            <span class="stat-sub" id="statPeersSub">共 0 个</span>
+          </div>
+          <div class="stat">
+            <span class="stat-label">服务端口</span>
+            <span class="stat-value" id="statPort">-</span>
+            <span class="stat-sub">UDP</span>
+          </div>
+          <div class="stat">
+            <span class="stat-label">内网网段</span>
+            <span class="stat-value stat-mono" id="statSubnet">-</span>
+            <span class="stat-sub" id="statServerIp">-</span>
+          </div>
+          <div class="stat">
+            <span class="stat-label">累计流量</span>
+            <span class="stat-value" id="statTotalTraffic">-</span>
+            <span class="stat-sub" id="statTotalTrafficSub">全部客户端合计</span>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <section class="card">
+            <div class="card-head">
+              <h3>服务器</h3>
+              <button type="button" class="btn btn-xs btn-ghost" id="copyKeyBtn">复制公钥</button>
+            </div>
+            <dl class="kv">
+              <dt>公钥</dt><dd class="mono" id="serverKey">尚未生成</dd>
+              <dt>连接地址</dt><dd class="mono" id="serverEndpoint">-</dd>
+              <dt>出口网卡</dt><dd class="mono" id="serverWan">-</dd>
+              <dt>客户端 DNS</dt><dd class="mono" id="serverDns">-</dd>
+              <dt>MTU / KeepAlive</dt><dd class="mono" id="serverMtu">-</dd>
+              <dt>NAT 转发</dt><dd id="serverNat">-</dd>
+            </dl>
+          </section>
+
+          <section class="card">
+            <div class="card-head"><h3>快捷操作</h3></div>
+            <div class="quick">
+              <button type="button" class="quick-btn" id="quickAdd">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+                创建客户端
+              </button>
+              <button type="button" class="quick-btn" id="quickApply">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+                应用到运行时
+              </button>
+              <button type="button" class="quick-btn" id="quickExport">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>
+                导出配置
+              </button>
+            </div>
+            <p class="hint" id="quickHint" hidden></p>
+          </section>
+        </div>
+
+        <section class="card">
+          <div class="card-head"><h3>最近客户端</h3>
+            <button type="button" class="btn btn-xs btn-ghost" id="gotoPeers">查看全部</button>
+          </div>
+          <div id="overviewPeers" class="mini-list"></div>
+        </section>
+      </section>
+
+      <!-- ---------------- 客户端 ---------------- -->
+      <section class="view" data-view="peers" aria-labelledby="viewTitle">
+        <div class="toolbar">
+          <div class="search">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
+            <input id="peerSearch" type="search" placeholder="搜索名称、IP 或公钥…" aria-label="搜索客户端" autocomplete="off">
+          </div>
+          <select id="peerFilter" class="select" aria-label="筛选客户端">
+            <option value="all">全部</option>
+            <option value="online">在线</option>
+            <option value="offline">离线</option>
+            <option value="disabled">已禁用</option>
+          </select>
+          <div class="toolbar-actions">
+            <button type="button" class="btn btn-ghost btn-sm" id="batchBtn">批量创建</button>
+            <button type="button" class="btn btn-primary btn-sm" id="addPeerBtn">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+              创建客户端
+            </button>
+          </div>
+        </div>
+
+        <div class="card table-card">
+          <div class="table-head">
+            <span>客户端</span>
+            <span>最近握手</span>
+            <span>累计流量</span>
+            <span>状态</span>
+            <span class="col-actions">操作</span>
+          </div>
+          <div id="peerList" class="peer-list"></div>
+          <div class="empty" id="peerEmpty">
+            <div class="empty-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="12" rx="2"/><path d="M7 20h10"/><path d="M12 16v4"/></svg>
+            </div>
+            <p id="peerEmptyText">暂无客户端</p>
+            <p class="muted tiny">创建后会自动生成密钥与配置文件，扫码即可导入 WireGuard App</p>
+          </div>
+        </div>
+        <p class="hint">提示：新增或删除客户端默认使用 <code>wg syncconf</code> 热加载，在线的其他客户端不会断线。</p>
+      </section>
+
+      <!-- ---------------- 网络设置 ---------------- -->
+      <section class="view" data-view="settings" aria-labelledby="viewTitle">
+        <form class="card" id="settingsForm" novalidate>
+          <div class="card-head">
+            <h3>WireGuard 服务参数</h3>
+          </div>
+          <div class="form-grid">
+            <div class="field span-2">
+              <label for="fEndpoint">主机公网 IP / 域名</label>
+              <input id="fEndpoint" type="text" spellcheck="false" placeholder="vpn.example.com 或 203.0.113.10" autocomplete="off">
+              <p class="hint">客户端连接地址（Endpoint），留空则由容器自动探测公网 IP。</p>
+            </div>
+            <div class="field">
+              <label for="fPort">UDP 端口</label>
+              <input id="fPort" type="number" min="1" max="65535" inputmode="numeric">
+            </div>
+            <div class="field">
+              <label for="fSubnet">内网网段</label>
+              <input id="fSubnet" type="text" spellcheck="false" placeholder="10.13.13.0/24">
+              <p class="hint">服务器占用 .1；修改后客户端 IP 会自动重排。</p>
+            </div>
+            <div class="field">
+              <label for="fDns">客户端 DNS</label>
+              <input id="fDns" type="text" spellcheck="false" placeholder="1.1.1.1, 8.8.8.8">
+            </div>
+            <div class="field">
+              <label for="fMtu">MTU</label>
+              <input id="fMtu" type="number" min="576" max="9000" inputmode="numeric">
+            </div>
+            <div class="field">
+              <label for="fKeepalive">KeepAlive（秒）</label>
+              <input id="fKeepalive" type="number" min="0" max="65535" inputmode="numeric">
+            </div>
+            <div class="field">
+              <label for="fWanIface">出口网卡（NAT）</label>
+              <input id="fWanIface" type="text" spellcheck="false" placeholder="auto">
+            </div>
+            <div class="field check-field">
+              <label class="switch" for="fNat">
+                <input id="fNat" type="checkbox">
+                <span class="switch-track"><span class="switch-dot"></span></span>
+                <span>NAT 转发（允许客户端访问外网）</span>
+              </label>
+            </div>
+          </div>
+          <div class="form-foot">
+            <p class="hint dirty-hint" id="dirtyHint" hidden>有未保存的修改</p>
+            <button type="submit" class="btn btn-primary" id="saveSettingsBtn">保存设置</button>
+          </div>
+        </form>
+
+        <div class="grid-2">
+          <section class="card">
+            <div class="card-head"><h3>配置备份</h3></div>
+            <p class="muted small">导出内容包含服务器与全部客户端私钥，请妥善保管。</p>
+            <div class="btn-row">
+              <button type="button" class="btn btn-ghost btn-sm" id="exportBtn">导出配置</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="importBtn">导入配置</button>
+              <input id="importFile" type="file" accept=".json,application/json" hidden>
+            </div>
+          </section>
+          <section class="card card-danger">
+            <div class="card-head"><h3>危险操作</h3></div>
+            <p class="muted small">重置会清空服务器密钥与全部客户端；卸载会删除容器与配置目录。</p>
+            <div class="btn-row">
+              <button type="button" class="btn btn-danger btn-sm" id="resetBtn">重置服务器</button>
+              <button type="button" class="btn btn-danger btn-sm" id="destroyBtn">卸载并删除数据</button>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <!-- ---------------- 容器 ---------------- -->
+      <section class="view" data-view="container" aria-labelledby="viewTitle">
+        <section class="card" id="deployCard">
+          <div class="card-head">
+            <h3>Docker 部署</h3>
+          </div>
+          <div id="deployForm">
+            <p class="muted small">部署时自动拉取 <code>linuxserver/wireguard</code> 镜像并创建容器，容器就绪后自动生成服务器密钥。</p>
+            <div class="form-grid">
+              <div class="field span-2">
+                <label for="dConfigDir">配置目录映射</label>
+                <input id="dConfigDir" type="text" spellcheck="false" placeholder="/vol1/docker/wireguard" autocomplete="off" list="authPathList">
+                <datalist id="authPathList"></datalist>
+                <p class="hint" id="authPathHint">容器 /config 映射到 NAS 的目录，默认放在应用数据目录下。</p>
+              </div>
+              <div class="field">
+                <label for="dPort">UDP 端口</label>
+                <input id="dPort" type="number" min="1" max="65535" inputmode="numeric" value="51820">
+              </div>
+              <div class="field">
+                <label for="dSubnet">内网网段</label>
+                <input id="dSubnet" type="text" spellcheck="false" value="10.13.13.0/24">
+              </div>
+              <div class="field">
+                <label for="dDns">客户端 DNS</label>
+                <input id="dDns" type="text" spellcheck="false" value="1.1.1.1, 8.8.8.8">
+              </div>
+              <div class="field">
+                <label for="dMtu">MTU</label>
+                <input id="dMtu" type="number" min="576" max="9000" inputmode="numeric" value="1280">
+              </div>
+            </div>
+            <div class="field check-field">
+              <label class="switch" for="dPull">
+                <input id="dPull" type="checkbox" checked>
+                <span class="switch-track"><span class="switch-dot"></span></span>
+                <span>拉取镜像（<code>docker pull linuxserver/wireguard:latest</code>）</span>
+              </label>
+              <p class="hint">已用 <code>docker load</code> 导入过镜像时可取消勾选，直接使用本地镜像。</p>
+            </div>
+            <button type="button" class="btn btn-primary" id="deployBtn">部署容器</button>
+            <p class="hint" id="dockerHint" hidden></p>
+          </div>
+
+          <div id="deployStatus" class="deploy-status" hidden>
+            <dl class="kv">
+              <dt>容器名称</dt><dd class="mono" id="cName">-</dd>
+              <dt>镜像</dt><dd class="mono" id="cImage">-</dd>
+              <dt>运行状态</dt><dd id="cRunning">-</dd>
+              <dt>配置目录</dt><dd class="mono" id="cConfigDir">-</dd>
+            </dl>
+            <div class="btn-row">
+              <button type="button" class="btn btn-ghost btn-sm" id="restartBtn">重启容器</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="removeBtn">移除容器</button>
+              <button type="button" class="btn btn-danger btn-sm" id="destroyContainerBtn">卸载并删除数据</button>
+            </div>
+          </div>
+        </section>
+      </section>
+
+      <!-- ---------------- 安全与备份 ---------------- -->
+      <section class="view" data-view="security" aria-labelledby="viewTitle">
+        <section class="card">
+          <div class="card-head"><h3>访问密码</h3>
+            <span class="tag" id="authTag">未启用</span>
+          </div>
+          <p class="muted small" id="authDesc">设置密码后，打开管理面板需要先登录。密码至少 8 位，使用 PBKDF2 加盐存储。</p>
+          <div class="btn-row">
+            <button type="button" class="btn btn-primary btn-sm" id="passwordBtn">设置密码</button>
+            <button type="button" class="btn btn-ghost btn-sm hidden" id="disableAuthBtn">关闭密码认证</button>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head"><h3>安全检查</h3></div>
+          <ul class="checklist" id="securityChecklist"></ul>
+        </section>
+
+        <section class="card">
+          <div class="card-head"><h3>会话</h3></div>
+          <dl class="kv">
+            <dt>当前身份</dt><dd id="sessionWho">-</dd>
+            <dt>访问方式</dt><dd id="sessionHow">-</dd>
+            <dt>应用版本</dt><dd class="mono" id="sessionVersion">-</dd>
+          </dl>
+          <div class="btn-row">
+            <button type="button" class="btn btn-ghost btn-sm" id="logoutBtn2">退出登录</button>
+          </div>
+        </section>
+      </section>
+
+    </main>
   </div>
-</header>
+</div>
 
-<main class="layout">
-
-  <!-- 左侧：容器部署 + 服务器配置 -->
-  <section class="panel" id="configPanel">
-
-    <!-- 容器部署向导 -->
-    <div id="deployCard">
-      <div class="panel-head">
-        <h2>Docker 部署</h2>
-        <span id="deployTag" class="panel-tag"></span>
-      </div>
-
-      <div id="deployForm">
-        <p class="hint deploy-desc">点击部署后，应用先自动拉取 <code>linuxserver/wireguard:latest</code> 镜像并创建容器，容器安装完成后再自动生成服务器密钥并启动 WireGuard 服务。</p>
-        <div class="field">
-          <label for="fConfigDir">配置目录映射（选填）</label>
-          <input id="fConfigDir" type="text" spellcheck="false" value="/vol1/docker/wireguard" placeholder="/vol1/docker/wireguard">
-          <p class="hint">容器 <code>/config</code> 映射到 NAS 的目录，所有配置与客户端文件保存在此。</p>
-        </div>
-        <div class="field-row">
-      <div class="field">
-        <label for="dPort">UDP 端口</label>
-        <input id="dPort" type="number" min="1" max="65535" value="51820" inputmode="numeric">
-      </div>
-      <div class="field">
-        <label for="dSubnet">内网网段</label>
-        <input id="dSubnet" type="text" spellcheck="false" value="10.13.13.0/24" placeholder="10.13.13.0/24">
-      </div>
-    </div>
-    <div class="field">
-      <label for="dEndpoint">主机公网 IP / 域名</label>
-      <input id="dEndpoint" type="text" spellcheck="false" placeholder="例如 vpn.example.com 或公网 IP，留空自动探测" autocomplete="off">
-      <p class="hint">客户端连接地址（Endpoint），可留空让容器自动探测公网 IP。</p>
-    </div>
-    <div class="field-row">
-      <div class="field">
-        <label for="dDns">客户端 DNS</label>
-        <input id="dDns" type="text" spellcheck="false" value="1.1.1.1, 8.8.8.8">
-      </div>
-      <div class="field">
-        <label for="dMtu">MTU</label>
-        <input id="dMtu" type="number" min="576" max="9000" value="1280" inputmode="numeric">
-      </div>
-    </div>
-        <button id="deployBtn" class="btn btn-primary btn-block">部署 WireGuard 容器</button>
-      </div>
-
-      <div id="deployStatus" class="deploy-status hidden">
-        <div class="meta-item">
-          <span>容器</span>
-          <b id="cName">-</b>
-        </div>
-        <div class="meta-item">
-          <span>镜像</span>
-          <b id="cImage">-</b>
-        </div>
-        <div class="meta-item">
-          <span>运行状态</span>
-          <b id="cRunning">-</b>
-        </div>
-        <div class="meta-item">
-          <span>配置目录</span>
-          <b id="cConfigDir">-</b>
-        </div>
-        <div class="btn-row">
-          <button id="restartBtn" class="btn btn-ghost btn-sm">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
-            重启容器
-          </button>
-          <button id="removeBtn" class="btn btn-danger btn-sm">移除容器</button>
-        </div>
-      </div>
-
-      <div id="mockHint" class="alert alert-warn hidden">
-        当前环境未检测到 docker，仅可预览界面（模拟模式）。
-      </div>
-    </div>
-
-    <div class="divider"></div>
-
-    <div class="panel-head">
-      <h2>服务器配置</h2>
-      <span id="initHint" class="panel-tag"></span>
-    </div>
-
-    <div id="depsWarning" class="alert alert-warn hidden">
-      <b>依赖缺失</b><br>未检测到 <code>wg</code> 命令，请先在 fnOS 终端安装：
-      <code>apt-get install -y wireguard-tools</code>
-    </div>
-
-    <div class="field">
-      <label for="fEndpoint">主机公网 IP / 域名</label>
-      <input id="fEndpoint" type="text" spellcheck="false" placeholder="例如 vpn.example.com 或 203.0.113.10" autocomplete="off">
-      <p class="hint">客户端将使用该地址连接服务器（Endpoint）。</p>
-    </div>
-
-    <div class="field-row">
-      <div class="field">
-        <label for="fPort">UDP 端口</label>
-        <input id="fPort" type="number" min="1" max="65535" value="51820" inputmode="numeric">
-        <p class="hint">WireGuard 监听端口，默认 51820。</p>
-      </div>
-      <div class="field">
-        <label for="fSubnet">内网网段</label>
-        <input id="fSubnet" type="text" spellcheck="false" value="10.13.13.0/24" placeholder="10.13.13.0/24">
-        <p class="hint">INTERNAL_SUBNET，服务器占用 .1。</p>
-      </div>
-    </div>
-
-    <div class="field">
-      <label for="fDns">客户端 DNS</label>
-      <input id="fDns" type="text" spellcheck="false" value="1.1.1.1, 8.8.8.8">
-    </div>
-
-    <div class="field-row">
-      <div class="field">
-        <label for="fKeepalive">KeepAlive（秒）</label>
-        <input id="fKeepalive" type="number" min="0" max="3600" value="25" inputmode="numeric">
-      </div>
-      <div class="field">
-        <label for="fMtu">MTU</label>
-        <input id="fMtu" type="number" min="576" max="9000" value="1280" inputmode="numeric">
-        <p class="hint">默认 1280，常规网络可设 1420。</p>
-      </div>
-    </div>
-
-    <!-- Bug 11：出口网卡设置（原生模式生效，容器固定 eth0） -->
-    <div class="field" id="wanIfaceField">
-      <label for="fWanIface">出口网卡（NAT）</label>
-      <input id="fWanIface" type="text" spellcheck="false" value="auto" placeholder="auto">
-      <p class="hint">原生模式下 NAT 转发使用的出口网卡，留空或填 auto 自动探测。</p>
-    </div>
-
-    <div class="field check-field">
-      <label class="switch-label" for="fNat">
-        <span>NAT 转发</span>
-        <input id="fNat" type="checkbox" checked>
-        <span class="switch"></span>
-      </label>
-      <p class="hint">允许客户端经 NAS 访问外网。</p>
-    </div>
-
-    <div class="btn-stack">
-      <button id="saveBtn" class="btn btn-primary btn-block">初始化服务器</button>
-      <button id="applyBtn" class="btn btn-apply btn-block hidden">
-        <span class="dot-pulse"></span>应用到运行时
-      </button>
-    </div>
-    <p id="dirtyHint" class="hint dirty-hint hidden">配置已修改，尚未应用到运行时，请点击上方「应用到运行时」。</p>
-
-    <div class="divider"></div>
-
-    <div class="key-block">
-      <div class="key-row">
-        <span class="key-label">服务器公钥</span>
-        <button id="copyKeyBtn" class="btn btn-ghost btn-xs" title="复制公钥">复制</button>
-      </div>
-      <code id="serverKey" class="key-text">尚未生成</code>
-    </div>
-
-    <div class="meta-list">
-      <div class="meta-item"><span>接口状态</span><b id="metaIface">-</b></div>
-      <div class="meta-item"><span>服务器内网 IP</span><b id="metaSrvIp">-</b></div>
-      <div class="meta-item"><span>出口网卡</span><b id="metaWan">-</b></div>
-      <div class="meta-item"><span>客户端数量</span><b id="metaPeers">0</b></div>
-    </div>
-
-    <div class="divider"></div>
-
-    <div class="panel-head">
-      <h2>安全与备份</h2>
-    </div>
-    <div class="field">
-      <label>密码认证</label>
-      <div id="authStatus" class="auth-status">
-        <span class="auth-badge off">未启用</span>
-        <button id="authBtn" class="btn btn-ghost btn-sm">设置密码</button>
-        <button id="disableAuthBtn" class="btn btn-ghost btn-sm hidden">关闭认证</button>
-      </div>
-      <p class="hint">启用后访问管理面板需输入密码，建议在内网之外访问时开启。</p>
-    </div>
-    <div class="field">
-      <label>配置备份</label>
-      <div class="btn-row">
-        <button id="exportBtn" class="btn btn-ghost btn-sm">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>
-          导出配置
-        </button>
-        <button id="importBtn" class="btn btn-ghost btn-sm">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/></svg>
-          导入配置
-        </button>
-        <input id="importFile" type="file" accept=".json" hidden>
-      </div>
-      <p class="hint">导出含服务器密钥与全部客户端配置，可用于备份恢复或迁移。</p>
-    </div>
-
-    <div class="danger-zone">
-      <button id="resetBtn" class="btn btn-danger btn-block">重置服务器（清空全部配置）</button>
-      <button id="destroyBtn" class="btn btn-danger btn-block">卸载并删除全部数据（容器 + 配置目录 + 客户端）</button>
-    </div>
-  </section>
-
-  <!-- 右侧：客户端管理 -->
-  <section class="panel panel-grow" id="clientPanel">
-    <div class="panel-head">
-      <h2>客户端</h2>
-      <button id="addBtn" class="btn btn-primary btn-sm">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
-        创建客户端
-      </button>
-    </div>
-    <div class="peer-search">
-      <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
-      <input id="peerSearch" type="text" placeholder="搜索客户端名称或 IP…" autocomplete="off">
-    </div>
-    <div id="peerList" class="peer-list">
-      <div class="empty" id="emptyBox">
-        <div class="empty-icon">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M12 18v-6"/><path d="M9 15h6"/>
-          </svg>
-        </div>
-        <p id="emptyText">暂无客户端</p>
-        <p class="empty-sub">创建客户端后自动生成密钥与配置文件</p>
-      </div>
-    </div>
-  </section>
-</main>
-
-<!-- 创建客户端弹窗 -->
+<!-- ================= 弹窗 ================= -->
 <div class="modal-mask" id="createModal" hidden>
-  <div class="modal">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="createTitle">
     <div class="modal-head">
-      <h3>创建客户端</h3>
-      <button class="modal-close" data-close aria-label="关闭">
+      <h3 id="createTitle">创建客户端</h3>
+      <button type="button" class="modal-close" data-close aria-label="关闭">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
       </button>
     </div>
-    <div class="field-row">
+    <div class="form-grid">
       <div class="field">
-        <label for="peerCount">创建数量</label>
+        <label for="peerCount">数量</label>
         <input id="peerCount" type="number" min="1" max="50" value="1" inputmode="numeric">
-        <p class="hint">>1 时为批量生成（自动编号）。</p>
+        <p class="hint">大于 1 时自动编号批量创建。</p>
       </div>
       <div class="field">
         <label for="peerName">名称 / 前缀</label>
@@ -287,108 +412,117 @@
       </div>
     </div>
     <div class="field">
-      <label>客户端路由</label>
+      <label>路由方式</label>
       <div class="seg" id="routeSeg">
         <button type="button" class="seg-btn on" data-route="full">全量代理</button>
         <button type="button" class="seg-btn" data-route="split">分流（仅内网）</button>
       </div>
-      <p class="hint">全量：所有流量走 VPN；分流：仅内网网段走 VPN。</p>
+      <p class="hint">全量：所有流量走 VPN；分流：仅指定内网网段走 VPN。</p>
     </div>
-    <div class="field hidden" id="cidrField">
-      <label for="routeCidr">客户端路由（真实内网网段）</label>
-      <input id="routeCidr" type="text" spellcheck="false" placeholder="例如 192.168.1.0/24">
-      <p class="hint">手机连上 VPN 后仅该网段经 NAS 访问，请填写家庭真实内网网段。</p>
+    <div class="field" id="cidrField" hidden>
+      <label for="routeCidr">内网网段</label>
+      <input id="routeCidr" type="text" spellcheck="false" placeholder="192.168.1.0/24" autocomplete="off">
     </div>
     <div class="modal-foot">
-      <button class="btn btn-ghost" data-close>取消</button>
-      <button id="createConfirm" class="btn btn-primary">创建并生成配置</button>
+      <button type="button" class="btn btn-ghost" data-close>取消</button>
+      <button type="button" class="btn btn-primary" id="createConfirm">创建</button>
     </div>
   </div>
 </div>
 
-<!-- 客户端详情弹窗（二维码 + 配置） -->
 <div class="modal-mask" id="detailModal" hidden>
-  <div class="modal modal-lg">
+  <div class="modal modal-lg" role="dialog" aria-modal="true" aria-labelledby="detailTitle">
     <div class="modal-head">
-      <h3 id="detailTitle">客户端</h3>
-      <button class="modal-close" data-close aria-label="关闭">
+      <h3 id="detailTitle">客户端配置</h3>
+      <button type="button" class="modal-close" data-close aria-label="关闭">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
       </button>
     </div>
     <div class="detail-body">
+      <p class="hint" id="detailWarn" hidden></p>
+      <div class="detail-traffic" id="detailTraffic" hidden>
+        <span class="dt-item"><span class="dt-label">累计下载</span><b id="detailRx">-</b></span>
+        <span class="dt-item"><span class="dt-label">累计上传</span><b id="detailTx">-</b></span>
+        <span class="dt-item"><span class="dt-label">本次会话</span><b id="detailSession">-</b></span>
+      </div>
       <div class="qr-wrap">
         <div id="qrBox" class="qr-box"></div>
-        <p class="hint">手机 App 扫码快速导入</p>
+        <p class="muted tiny">用 WireGuard App 扫码导入</p>
       </div>
       <div class="cfg-wrap">
         <pre id="cfgText" class="cfg-text"></pre>
-        <div class="modal-foot">
-          <button id="copyCfgBtn" class="btn btn-ghost">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-            复制配置
-          </button>
-          <button id="downloadBtn" class="btn btn-primary">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>
-            下载配置文件
-          </button>
-          <button class="btn btn-ghost" data-close>关闭</button>
-        </div>
       </div>
     </div>
-  </div>
-</div>
-
-<!-- 登录弹窗 -->
-<div class="modal-mask" id="loginModal" hidden>
-  <div class="modal modal-sm">
-    <div class="modal-head">
-      <h3 id="loginTitle">登录</h3>
-      <button class="modal-close" data-close aria-label="关闭">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
-      </button>
-    </div>
-    <!-- Bug 6：修改密码时显示旧密码字段 -->
-    <div class="field hidden" id="loginOldField">
-      <label for="loginOld">当前密码</label>
-      <input id="loginOld" type="password" placeholder="输入当前管理密码" autocomplete="off">
-    </div>
-    <div class="field">
-      <label for="loginPassword" id="loginLabel">密码</label>
-      <input id="loginPassword" type="password" placeholder="请输入管理密码" autocomplete="off">
-    </div>
-    <div class="field hidden" id="loginConfirmField">
-      <label for="loginConfirm">确认密码</label>
-      <input id="loginConfirm" type="password" placeholder="再次输入密码" autocomplete="off">
-    </div>
     <div class="modal-foot">
-      <button class="btn btn-ghost" data-close>取消</button>
-      <button id="loginConfirmBtn" class="btn btn-primary">确认</button>
+      <button type="button" class="btn btn-ghost btn-danger-text" id="resetTrafficBtn">清零流量</button>
+      <button type="button" class="btn btn-ghost" data-close>关闭</button>
+      <button type="button" class="btn btn-ghost" id="copyCfgBtn">复制配置</button>
+      <button type="button" class="btn btn-primary" id="downloadBtn">下载 .conf</button>
     </div>
   </div>
 </div>
 
-<!-- 重命名弹窗 -->
 <div class="modal-mask" id="renameModal" hidden>
-  <div class="modal modal-sm">
+  <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="renameTitle">
     <div class="modal-head">
-      <h3>重命名客户端</h3>
-      <button class="modal-close" data-close aria-label="关闭">
+      <h3 id="renameTitle">重命名客户端</h3>
+      <button type="button" class="modal-close" data-close aria-label="关闭">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
       </button>
     </div>
     <div class="field">
       <label for="renameInput">新名称</label>
-      <input id="renameInput" type="text" maxlength="32" placeholder="输入新的客户端名称" autocomplete="off">
+      <input id="renameInput" type="text" maxlength="32" placeholder="输入新名称" autocomplete="off">
     </div>
     <div class="modal-foot">
-      <button class="btn btn-ghost" data-close>取消</button>
-      <button id="renameConfirm" class="btn btn-primary">确认</button>
+      <button type="button" class="btn btn-ghost" data-close>取消</button>
+      <button type="button" class="btn btn-primary" id="renameConfirm">保存</button>
     </div>
   </div>
 </div>
 
-<!-- Toast -->
-<div id="toastBox" class="toast-box" aria-live="polite"></div>
+<div class="modal-mask" id="passwordModal" hidden>
+  <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="pwdTitle">
+    <div class="modal-head">
+      <h3 id="pwdTitle">设置密码</h3>
+      <button type="button" class="modal-close" data-close aria-label="关闭">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="field" id="pwdOldField" hidden>
+      <label for="pwdOld">当前密码</label>
+      <input id="pwdOld" type="password" autocomplete="current-password" placeholder="输入当前管理密码">
+    </div>
+    <div class="field">
+      <label for="pwdNew" id="pwdNewLabel">新密码</label>
+      <input id="pwdNew" type="password" autocomplete="new-password" placeholder="至少 8 位">
+    </div>
+    <div class="field">
+      <label for="pwdConfirm">确认密码</label>
+      <input id="pwdConfirm" type="password" autocomplete="new-password" placeholder="再次输入">
+    </div>
+    <p class="form-error" id="pwdError" role="alert" hidden></p>
+    <div class="modal-foot">
+      <button type="button" class="btn btn-ghost" data-close>取消</button>
+      <button type="button" class="btn btn-primary" id="pwdConfirmBtn">保存</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-mask" id="confirmModal" hidden>
+  <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+    <div class="modal-head">
+      <h3 id="confirmTitle">确认</h3>
+    </div>
+    <p id="confirmText" class="confirm-text"></p>
+    <div class="modal-foot">
+      <button type="button" class="btn btn-ghost" id="confirmCancel">取消</button>
+      <button type="button" class="btn btn-danger" id="confirmOk">确认</button>
+    </div>
+  </div>
+</div>
+
+<div id="toastBox" class="toast-box" aria-live="polite" aria-atomic="false"></div>
 
 <script src="qrcode.min.js"></script>
 <script src="app.js"></script>

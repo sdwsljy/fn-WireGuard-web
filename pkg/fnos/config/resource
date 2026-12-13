@@ -1,2 +1,10 @@
 {
+  "docker-project": {
+    "projects": [
+      {
+        "name": "fn-wg-web",
+        "path": "docker"
+      }
+    ]
+  }
 }

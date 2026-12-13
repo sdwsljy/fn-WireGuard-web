@@ -1,3 +1,29 @@
 #!/bin/bash
-# 配置变更回调（占位）
+# 配置变更回调：fnOS 在用户修改「授权目录」等设置后会重跑本脚本。
+# 管理进程启动时读取 TRIM_DATA_ACCESSIBLE_PATHS，因此这里重启一次让它拿到新值。
+set -u
+
+APPDEST="${TRIM_APPDEST:-}"
+if [ -z "$APPDEST" ]; then
+    exit 0
+fi
+APPDIR="$(cd "${APPDEST}/.." 2>/dev/null && pwd || echo "${APPDEST}")"
+MAIN="${APPDIR}/cmd/main"
+
+if [ ! -x "$MAIN" ]; then
+    exit 0
+fi
+
+# 仅在应用正在运行时重启，避免用户明明停用了应用却被本回调拉起来。
+if "$MAIN" status >/dev/null 2>&1; then
+    "$MAIN" stop >/dev/null 2>&1 || true
+    if ! "$MAIN" start >/dev/null 2>&1; then
+        msg="配置已保存，但管理服务重启失败，请在应用中心重新启动「WireGuard 管理器」。"
+        echo "[fn-wg-web] $msg" >&2
+        if [ -n "${TRIM_TEMP_LOGFILE:-}" ]; then
+            echo "$msg" > "$TRIM_TEMP_LOGFILE"
+        fi
+    fi
+fi
+
 exit 0

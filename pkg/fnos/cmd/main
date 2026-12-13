@@ -19,15 +19,41 @@ set -u
 APPDEST="${TRIM_APPDEST:-/usr/local/apps/@appcenter/fn-wg-web/target}"
 ETC_DIR="${TRIM_PKGETC:-/var/apps/fn-wg-web/etc}"
 DATA_DIR="${TRIM_PKGVAR:-/var/apps/fn-wg-web/var}"
+# 单实例互斥锁与 pidfile：均位于官方持久卷 DATA_DIR
+LOCK_FILE="${TRIM_PKGVAR:-/var/apps/fn-wg-web/var}/wg-manager.lock"
+PID_FILE="${TRIM_PKGVAR:-/var/apps/fn-wg-web/var}/wg-manager.pid"
 SOCKET="${WG_SOCKET:-$APPDEST/app.sock}"
 LEGACY_DIR="/usr/fn-wg-web"
 LEGACY_BACKUP="$DATA_DIR/legacy-backup"
 MANAGER="$APPDEST/wg-manager.py"
+# 0.6.0：兼容两种布局——自研打包把运行文件装进 target（TRIM_APPDEST），
+# fnpack 打包把 app/ 的内容解到应用根目录。只探测脚本位置，**不改** APPDEST/SOCKET：
+# 统一网关固定从 TRIM_APPDEST 读取 app.sock，socket 路径必须保持官方约定。
+for _cand in "$APPDEST/wg-manager.py" \
+    "$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)/wg-manager.py" \
+    "$APPDEST/target/wg-manager.py"; do
+    if [ -f "$_cand" ]; then
+        MANAGER="$_cand"
+        break
+    fi
+done
 
 # 运行日志：默认写进持久卷 DATA_DIR/fn-wg-web.log，与 wg-manager.py 内部 LOG_FILE 解析一致
 LOG_FILE="${WG_LOG_FILE:-$DATA_DIR/fn-wg-web.log}"
 
 # ===== 通用：安全迁移+清理单个文件 ==========================================
+# 只有确认目标文件与源文件「内容完全一致」时才删除源文件（先 cmp，再 sha256sum/md5sum，
+# 都不可用时保留源文件）。旧实现按字节数相等判断，同尺寸不同内容会误删用户数据。
+_file_hash() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" 2>/dev/null | awk '{print $1}'
+    elif command -v md5sum >/dev/null 2>&1; then
+        md5sum "$1" 2>/dev/null | awk '{print $1}'
+    else
+        echo ""
+    fi
+}
+
 _safe_migrate_file() {
     local src="$1" dst="$2"
     [ -f "$src" ] || return 0
@@ -35,28 +61,108 @@ _safe_migrate_file() {
         mkdir -p "$(dirname "$dst")" 2>/dev/null || true
         cp -f "$src" "$dst" 2>/dev/null || true
     fi
-    if [ -f "$src" ] && [ -f "$dst" ]; then
-        local ss ds
-        ss=$(stat -c '%s' "$src" 2>/dev/null || stat -f '%z' "$src" 2>/dev/null || echo "-1")
-        ds=$(stat -c '%s' "$dst" 2>/dev/null || stat -f '%z' "$dst" 2>/dev/null || echo "-2")
-        if [ "$ds" -gt 0 ] 2>/dev/null && [ "$ss" = "$ds" ] 2>/dev/null; then
-            rm -f "$src" 2>/dev/null || true
-            [ ! -e "$src" ] && echo "[fn-wg-web] main: 迁移并清理成功 $src (${ds}B) -> $dst" >>"$LOG_FILE" 2>/dev/null || true
+    [ -f "$src" ] && [ -f "$dst" ] || return 0
+    local same=0
+    if cmp -s "$src" "$dst" 2>/dev/null; then
+        same=1
+    else
+        local hs hd
+        hs=$(_file_hash "$src")
+        hd=$(_file_hash "$dst")
+        if [ -n "$hs" ] && [ "$hs" = "$hd" ]; then
+            same=1
         fi
+    fi
+    if [ "$same" = "1" ]; then
+        rm -f "$src" 2>/dev/null || true
+        if [ ! -e "$src" ]; then
+            echo "[fn-wg-web] main: 迁移并清理成功 $src -> $dst" >>"$LOG_FILE" 2>/dev/null || true
+        fi
+    else
+        echo "[fn-wg-web] main: 目标已存在且内容不同，保留源文件 $src（请人工确认）" >>"$LOG_FILE" 2>/dev/null || true
     fi
 }
 
-case $1 in
+# ===== 通用：单实例互斥锁 ====================================================
+# start/stop 开头取排他锁，避免并发 start 起两个实例、或 start 与 stop 交叉执行。
+# 有 flock 用 flock（进程退出自动释放）；没有 flock 时降级为 mkdir 目录锁。
+LOCK_KIND=""
+_lock_release() {
+    if [ "${LOCK_KIND:-}" = "mkdir" ]; then
+        # 目录里有 pid 文件，rmdir 会失败；这里删除的是自己刚创建的锁目录
+        rm -rf "$LOCK_FILE.d" 2>/dev/null || true
+    fi
+    LOCK_KIND=""
+}
+
+_lock_acquire() {
+    mkdir -p "$DATA_DIR" 2>/dev/null || true
+    # 锁文件不可写（只读卷等）时不阻断生命周期脚本，退化为无锁
+    : >>"$LOCK_FILE" 2>/dev/null || return 0
+    exec 9>"$LOCK_FILE" 2>/dev/null || return 0
+    if command -v flock >/dev/null 2>&1; then
+        if ! flock -n 9; then
+            echo "另一个管理进程正在操作，请稍后重试"
+            exit 0
+        fi
+        LOCK_KIND="flock"
+        return 0
+    fi
+    if ! mkdir "$LOCK_FILE.d" 2>/dev/null; then
+        # 陈旧目录锁（进程被 SIGKILL 时 EXIT trap 不会执行）会让后续所有 start 静默
+        # 退出、应用永远起不来（表现为打开即白屏）。这里做一次自愈：锁内 pid 已死或
+        # 目录超过 10 分钟未更新，就清掉重试。
+        stale=0
+        lock_pid=$(cat "$LOCK_FILE.d/pid" 2>/dev/null || true)
+        if [ -n "$lock_pid" ] && ! kill -0 "$lock_pid" 2>/dev/null; then
+            stale=1
+        fi
+        lock_age=$(($(date +%s 2>/dev/null || echo 0) - $(stat -c %Y "$LOCK_FILE.d" 2>/dev/null || echo 0)))
+        if [ "$lock_age" -gt 600 ] 2>/dev/null; then
+            stale=1
+        fi
+        if [ "$stale" = "1" ]; then
+            rm -rf "$LOCK_FILE.d" 2>/dev/null || true
+            mkdir "$LOCK_FILE.d" 2>/dev/null || true
+        fi
+        if [ ! -d "$LOCK_FILE.d" ]; then
+            echo "另一个管理进程正在操作，请稍后重试"
+            exit 0
+        fi
+    fi
+    echo "$$" >"$LOCK_FILE.d/pid" 2>/dev/null || true
+    LOCK_KIND="mkdir"
+    trap '_lock_release' EXIT
+    return 0
+}
+
+# 精确匹配管理进程（限定 python3 + wg-manager.py + 本实例 socket），避免误杀
+_manager_pids() {
+    pgrep -f "python3 .*wg-manager\.py --socket ${SOCKET}" 2>/dev/null || true
+}
+
+case "${1:-}" in
 start)
+    # 单实例锁：并发/重复 start 只允许一个真正执行
+    _lock_acquire
+
     # 0. 目录初始化（幂等）
     mkdir -p "$DATA_DIR" "$ETC_DIR" "$LEGACY_BACKUP"
 
     # ===== 1) state.json =====================================================
+    # 两侧都存在时，只有「内容完全一致」才删除旧副本（cmp / 哈希），不再用字节数
+    # 相等判断：同尺寸不同内容会把用户唯一的配置文件误删。
     if [ -f "$DATA_DIR/state.json" ] && [ -f "$LEGACY_DIR/state.json" ]; then
-        ss=$(stat -c '%s' "$LEGACY_DIR/state.json" 2>/dev/null || stat -f '%z' "$LEGACY_DIR/state.json" 2>/dev/null || echo "-1")
-        ds=$(stat -c '%s' "$DATA_DIR/state.json" 2>/dev/null || stat -f '%z' "$DATA_DIR/state.json" 2>/dev/null || echo "-2")
-        if [ "$ds" -gt 0 ] 2>/dev/null && [ "$ss" = "$ds" ] 2>/dev/null; then
+        if cmp -s "$LEGACY_DIR/state.json" "$DATA_DIR/state.json" 2>/dev/null; then
             rm -f "$LEGACY_DIR/state.json" 2>/dev/null || true
+        else
+            hs=$(_file_hash "$LEGACY_DIR/state.json")
+            hd=$(_file_hash "$DATA_DIR/state.json")
+            if [ -n "$hs" ] && [ "$hs" = "$hd" ]; then
+                rm -f "$LEGACY_DIR/state.json" 2>/dev/null || true
+            else
+                echo "[fn-wg-web] main: 保留旧 state.json（与 $DATA_DIR/state.json 内容不同，请人工确认）" >>"$LOG_FILE" 2>/dev/null || true
+            fi
         fi
     elif [ ! -f "$DATA_DIR/state.json" ]; then
         _safe_migrate_file "$LEGACY_DIR/state.json" "$DATA_DIR/state.json"
@@ -104,42 +210,132 @@ start)
     fi
 
     # ===== 5) 启动 Web 管理服务（统一网关模式：监听 Unix Socket，不占用 TCP 端口）=====
-    # 清理可能遗留的陈旧 socket 文件（进程已退出时）
-    rm -f "$SOCKET" 2>/dev/null || true
-    if ! pgrep -f "wg-manager.py --socket ${SOCKET}" >/dev/null 2>&1; then
-        WG_WEB_BASE="$APPDEST" \
-        WG_ETC_BASE="$ETC_DIR" \
-        WG_DATA_BASE="$DATA_DIR" \
-        WG_LOG_FILE="$LOG_FILE" \
-            nohup python3 -u "$MANAGER" --socket "$SOCKET" \
-            >>"$LOG_FILE" 2>&1 &
-        # 等待 socket 就绪：fnOS 统一网关需要 socket 文件存在后才能转发请求。
-        # 首轮绑定在 Python 侧已提前到模式检测之前，正常情况下 1-2 秒内就绪；
-        # 留足余量（最长 30 秒）避免 docker 探测等慢启动造成误报。
-        i=0
-        while [ "$i" -lt 30 ]; do
-            [ -S "$SOCKET" ] && break
-            sleep 1
-            i=$((i + 1))
-            # 已等待至少 1 秒且进程消失 → 立即失败，避免无限等待
-            if ! pgrep -f "wg-manager.py --socket ${SOCKET}" >/dev/null 2>&1; then
-                break
+    # 幂等性：先判断进程是否存活。已在运行则直接退出，绝不动运行中实例的 socket
+    # （旧实现先 rm -f socket 会把运行中实例的监听路径解链 → 网关 502 且无法自愈）。
+    running_pids=$(_manager_pids | tr '\n' ' ')
+    if [ -n "$running_pids" ]; then
+        # 升级只替换磁盘文件，内存里仍是旧代码的进程会继续用旧逻辑服务（0.5.0 的
+        # X-Frame-Options: DENY 就是这样让面板一直白屏）。用 /proc/<pid> 的目录
+        # mtime（≈进程启动时间）与 wg-manager.py 的 mtime 比较，判定是否为旧代码。
+        stale_pids=""
+        mgr_mtime=$(stat -c %Y "$MANAGER" 2>/dev/null || echo 0)
+        for pid in $running_pids; do
+            ptime=$(stat -c %Y "/proc/$pid" 2>/dev/null || echo 0)
+            if [ "$ptime" -gt 0 ] 2>/dev/null && [ "$mgr_mtime" -gt 0 ] 2>/dev/null \
+                && [ "$ptime" -lt "$mgr_mtime" ]; then
+                stale_pids="$stale_pids $pid"
             fi
         done
-        if [ ! -S "$SOCKET" ]; then
-            {
-                echo "[fn-wg-web] 统一网关 Socket 未就绪: $SOCKET"
-                echo "[fn-wg-web] 最近日志（$LOG_FILE）:"
-                tail -n 20 "$LOG_FILE" 2>/dev/null || echo "(日志不可读)"
-            } >>"${TRIM_TEMP_LOGFILE:-/dev/null}" 2>/dev/null || true
-            exit 1
+        if [ -z "$stale_pids" ]; then
+            echo "[fn-wg-web] wg-manager 已在运行（pid: ${running_pids% }），跳过启动"
+            exit 0
         fi
+        echo "[fn-wg-web] 检测到旧代码进程（pid:${stale_pids}），重启以加载新版本"
+        for pid in $stale_pids; do
+            kill "$pid" 2>/dev/null || true
+        done
+        n=0
+        while [ "$n" -lt 10 ]; do
+            alive=""
+            for pid in $stale_pids; do
+                kill -0 "$pid" 2>/dev/null && alive="$alive $pid"
+            done
+            [ -z "$alive" ] && break
+            sleep 1
+            n=$((n + 1))
+        done
+        for pid in $stale_pids; do
+            kill -9 "$pid" 2>/dev/null || true
+        done
+        sleep 1
+    fi
+    # 确认没有存活进程后，才清上次异常退出遗留的陈旧 socket
+    rm -f "$SOCKET" 2>/dev/null || true
+    RUN_AS="${TRIM_RUN_USERNAME:-${TRIM_USERNAME:-}}"
+    if [ "$(id -u)" = "0" ] && [ -n "$RUN_AS" ]; then
+        # run-as=package（官方规范）：脚本以 root 做准备，服务进程降权到应用用户
+        chown -R "$RUN_AS" "$DATA_DIR" 2>/dev/null || true
+        chown -R "$RUN_AS" "$APPDEST" 2>/dev/null || true
+        chmod 0700 "$DATA_DIR" 2>/dev/null || true
+        RUN_PREFIX="runuser -u $RUN_AS --"
+    else
+        RUN_PREFIX=""
+    fi
+    WG_WEB_BASE="$APPDEST" \
+    WG_ETC_BASE="$ETC_DIR" \
+    WG_DATA_BASE="$DATA_DIR" \
+    WG_LOG_FILE="$LOG_FILE" \
+        nohup $RUN_PREFIX python3 -u "$MANAGER" --socket "$SOCKET" \
+        >>"$LOG_FILE" 2>&1 9>&- &
+    mgr_pid=$!
+    echo "$mgr_pid" >"$PID_FILE" 2>/dev/null || true
+    # 等待 socket 就绪：fnOS 统一网关需要 socket 文件存在后才能转发请求。
+    # 首轮绑定在 Python 侧已提前到模式检测之前，正常情况下 1-2 秒内就绪；
+    # 留足余量（最长 30 秒）避免 docker 探测等慢启动造成误报。
+    i=0
+    while [ "$i" -lt 30 ]; do
+        [ -S "$SOCKET" ] && break
+        sleep 1
+        i=$((i + 1))
+        # 已等待至少 1 秒且进程消失 → 立即失败，避免无限等待
+        if ! kill -0 "$mgr_pid" 2>/dev/null; then
+            break
+        fi
+    done
+    if [ ! -S "$SOCKET" ]; then
+        {
+            echo "[fn-wg-web] 统一网关 Socket 未就绪: $SOCKET"
+            echo "[fn-wg-web] 最近日志（$LOG_FILE）:"
+            tail -n 20 "$LOG_FILE" 2>/dev/null || echo "(日志不可读)"
+        } >>"${TRIM_TEMP_LOGFILE:-/dev/null}" 2>/dev/null || true
+        exit 1
     fi
     exit 0
     ;;
 stop)
-    pkill -f "wg-manager.py --socket ${SOCKET}" 2>/dev/null || true
+    # 单实例锁：避免与 start 交叉执行
+    _lock_acquire
+
+    # 1) 收集待停止进程：优先 pidfile（且必须仍在精确匹配的进程表里），否则用精确 pgrep
+    stop_pids=""
+    if [ -f "$PID_FILE" ]; then
+        pid=$(cat "$PID_FILE" 2>/dev/null | tr -dc '0-9' || true)
+        if [ -n "$pid" ] && _manager_pids | grep -qx "$pid"; then
+            stop_pids="$pid"
+        fi
+    fi
+    if [ -z "$stop_pids" ]; then
+        stop_pids=$(_manager_pids | tr '\n' ' ')
+    fi
+
+    # 2) 优雅终止：TERM → 最多等 10 秒（kill -0 轮询）→ 仍在则 KILL
+    if [ -n "$stop_pids" ]; then
+        for pid in $stop_pids; do
+            kill -TERM "$pid" 2>/dev/null || true
+        done
+        i=0
+        while [ "$i" -lt 10 ]; do
+            alive=0
+            for pid in $stop_pids; do
+                if kill -0 "$pid" 2>/dev/null; then
+                    alive=1
+                fi
+            done
+            [ "$alive" -eq 0 ] && break
+            sleep 1
+            i=$((i + 1))
+        done
+        for pid in $stop_pids; do
+            if kill -0 "$pid" 2>/dev/null; then
+                kill -KILL "$pid" 2>/dev/null || true
+            fi
+        done
+    fi
+
+    # 3) 进程处理完才清理 socket / pidfile（运行中绝不提前 unlink socket）
+    rm -f "$PID_FILE" 2>/dev/null || true
     rm -f "$SOCKET" 2>/dev/null || true
+    _lock_release
     exit 0
     ;;
 status)
@@ -150,7 +346,7 @@ status)
     fi
     ;;
 *)
-    msg="Unknown command: $1"
+    msg="Unknown command: ${1:-}"
     if [ -n "${TRIM_TEMP_LOGFILE:-}" ]; then
         echo "$msg" >>"$TRIM_TEMP_LOGFILE" 2>/dev/null || true
     fi

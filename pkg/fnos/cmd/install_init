@@ -1,7 +1,33 @@
 #!/bin/bash
 # 安装前检查（python3 为系统必备）。配置位于官方持久卷，无需在此备份。
-if command -v python3 >/dev/null 2>&1; then
-    exit 0
+set -u
+if ! command -v python3 >/dev/null 2>&1; then
+    echo "缺少 python3，请先安装：apt-get install -y python3"
+    exit 1
 fi
-echo "缺少 python3，请先安装：apt-get install -y python3"
-exit 1
+
+# docker 缺失不阻断安装：fnOS 可能稍后才在应用中心启用 Docker
+if ! command -v docker >/dev/null 2>&1; then
+    echo "[fn-wg-web] 警告: 未检测到 docker，安装后请先在应用中心启用 Docker 再部署 WireGuard 容器"
+fi
+
+# 旧版本（<= 0.6.5）用 docker run 直接创建名为 wireguard 的容器，会同时占用
+# 容器名与 51820/udp。0.6.6 起容器改由 compose 项目 fn-wg-web 托管，旧容器还在时
+# compose up 会因 "container name is already in use" / "port is already allocated"
+# 失败，在应用中心表现为「初始化 docker-project 失败」。
+# 这里在初始化之前先把它删掉；密钥等数据都在映射目录里，不会丢失。
+_cleanup_legacy_container() {
+    command -v docker >/dev/null 2>&1 || return 0
+    docker inspect wireguard >/dev/null 2>&1 || return 0
+    _proj="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' wireguard 2>/dev/null || true)"
+    if [ "$_proj" = "fn-wg-web" ]; then
+        return 0
+    fi
+    echo "[fn-wg-web] 移除旧版 docker run 容器 wireguard（配置数据保留在映射目录）"
+    if ! docker rm -f wireguard >/dev/null 2>&1; then
+        echo "[fn-wg-web] 警告: 无法移除旧容器 wireguard，请手动执行 docker rm -f wireguard 后重试安装"
+    fi
+}
+_cleanup_legacy_container
+
+exit 0

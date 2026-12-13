@@ -1,7 +1,7 @@
 #!/bin/bash
 # 安装完成处理（升级/覆盖安装同样执行本脚本）—— 无损升级后清理旧文件：
-#   迁移 4 类旧数据，每类都按【复制 → 校验目标非空且与原件字节数一致 → 单独删除原件】三步执行，
-#   绝不盲删整目录，目录仅用非递归 rmdir 清理完全空的壳。
+#   迁移 4 类旧数据，每类都按【复制 → 校验目标非空且 sha256 与原件一致 → 单独删除原件】
+#   三步执行，绝不盲删整目录，目录仅用非递归 rmdir 清理完全空的壳。
 #   4 类：
 #     1) state.json        LEGACY_DIR/state.json  →  TRIM_PKGVAR/state.json
 #     2) 旧日志             /var/log/fn-wg-web.log*  →  DATA_DIR/*.log*
@@ -11,6 +11,17 @@
 # 程序文件直接位于 TRIM_APPDEST（官方安装目标），无需复制。
 set -u
 
+# 用户可见错误：按 fnOS 规范在非零退出前写入 TRIM_TEMP_LOGFILE（会被
+# 应用中心的安装/启动流程展示给用户），同时保留 stderr 便于日志排查。
+_fail() {
+    echo "[fn-wg-web] 错误: $1" >&2
+    if [ -n "${TRIM_TEMP_LOGFILE:-}" ]; then
+        echo "[fn-wg-web] 错误: $1" >>"$TRIM_TEMP_LOGFILE" 2>/dev/null || true
+    fi
+    exit 1
+}
+
+
 APP_NAME="fn-wg-web"
 TARGET="${TRIM_APPDEST:-/usr/local/apps/@appcenter/fn-wg-web/target}"
 UI_LINK="/var/apps_ui/${APP_NAME}"
@@ -18,13 +29,36 @@ DATA_DIR="${TRIM_PKGVAR:-/var/apps/fn-wg-web/var}"
 ETC_DIR="${TRIM_PKGETC:-/var/apps/fn-wg-web/etc}"
 LEGACY_DIR="/usr/fn-wg-web"
 LEGACY_BACKUP="$DATA_DIR/legacy-backup"
+STATE_FILE="$DATA_DIR/state.json"
 
 # 0. 目录初始化
 mkdir -p "$DATA_DIR" "$ETC_DIR"
 
+# ===== 通用：文件内容哈希（sha256 优先，退化 md5）============================
+_file_hash() {
+    local f="$1"
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$f" 2>/dev/null | cut -d' ' -f1
+    elif command -v md5sum >/dev/null 2>&1; then
+        md5sum "$f" 2>/dev/null | cut -d' ' -f1
+    else
+        echo ""
+    fi
+}
+
+# 目标文件是否与源文件内容完全一致（哈希相等才算迁移成功，字节数相等不算）
+_same_content() {
+    local src="$1" dst="$2" hs hd
+    [ -f "$src" ] && [ -f "$dst" ] || return 1
+    hs=$(_file_hash "$src")
+    hd=$(_file_hash "$dst")
+    [ -n "$hs" ] && [ -n "$hd" ] && [ "$hs" = "$hd" ]
+}
+
 # ===== 通用：安全迁移+清理单个文件 ==========================================
 # 用法：_safe_migrate_file <源文件> <目标文件>
-# 逻辑：目标不存在才复制 → 校验目标非空且尺寸等于源 → 删除源（校验失败绝不删源）
+# 逻辑：目标不存在才复制 → 校验目标非空且 sha256 与源一致 → 删除源
+#       （哈希不一致或系统无 sha256sum/md5sum 时绝不删源：宁留冗余，不丢数据）
 _safe_migrate_file() {
     local src="$1" dst="$2"
     [ -f "$src" ] || return 0
@@ -33,38 +67,41 @@ _safe_migrate_file() {
         mkdir -p "$(dirname "$dst")" 2>/dev/null || true
         cp -f "$src" "$dst" 2>/dev/null || true
     fi
-    # Step 2: 校验 → 双文件都存在 + 目标非空 + 尺寸一致
-    if [ -f "$src" ] && [ -f "$dst" ]; then
-        local ss ds
-        ss=$(stat -c '%s' "$src" 2>/dev/null || stat -f '%z' "$src" 2>/dev/null || echo "-1")
-        ds=$(stat -c '%s' "$dst" 2>/dev/null || stat -f '%z' "$dst" 2>/dev/null || echo "-2")
-        if [ "$ds" -gt 0 ] 2>/dev/null && [ "$ss" = "$ds" ] 2>/dev/null; then
-            # Step 3: 删除源文件（仅单个文件，不碰目录）
-            rm -f "$src" 2>/dev/null || true
-            if [ ! -e "$src" ]; then
-                echo "[fn-wg-web] 迁移并清理成功: $src (${ds}B) -> $dst"
-            fi
-        else
-            echo "[fn-wg-web] 迁移校验未通过（src=$ss B, dst=$ds B），保留原件: $src"
+    if [ ! -f "$dst" ]; then
+        echo "[fn-wg-web] 迁移失败（目标不可写），保留原件: $src"
+        return 0
+    fi
+    # 没有哈希工具时无法证明复制完整，保留源文件
+    if ! command -v sha256sum >/dev/null 2>&1 && ! command -v md5sum >/dev/null 2>&1; then
+        echo "[fn-wg-web] 警告: 系统缺少 sha256sum/md5sum，无法校验迁移结果，保留原件: $src"
+        return 0
+    fi
+    # Step 2: 哈希校验 → Step 3: 删除源文件（仅单个文件，不碰目录）
+    if _same_content "$src" "$dst"; then
+        rm -f "$src" 2>/dev/null || true
+        if [ ! -e "$src" ]; then
+            echo "[fn-wg-web] 迁移并清理成功: $src -> $dst（内容哈希一致）"
         fi
+    else
+        echo "[fn-wg-web] 迁移校验未通过（内容哈希不一致），保留原件: $src"
     fi
 }
 
 # ===== 1) state.json（主配置）===============================================
-if [ -f "$DATA_DIR/state.json" ]; then
+if [ -f "$STATE_FILE" ]; then
     echo "[fn-wg-web] state.json 已在官方持久卷（升级/覆盖安装保留），跳过迁移"
-    # 但旧 LEGACY_DIR 下的 state.json 如存在且与新文件一致，清理旧副本
+    # 旧 LEGACY_DIR 下的 state.json 仅在内容完全一致（sha256）时才清理旧副本
     if [ -f "$LEGACY_DIR/state.json" ]; then
-        ss=$(stat -c '%s' "$LEGACY_DIR/state.json" 2>/dev/null || stat -f '%z' "$LEGACY_DIR/state.json" 2>/dev/null || echo "-1")
-        ds=$(stat -c '%s' "$DATA_DIR/state.json" 2>/dev/null || stat -f '%z' "$DATA_DIR/state.json" 2>/dev/null || echo "-2")
-        if [ "$ds" -gt 0 ] 2>/dev/null && [ "$ss" = "$ds" ] 2>/dev/null; then
+        if _same_content "$LEGACY_DIR/state.json" "$STATE_FILE"; then
             rm -f "$LEGACY_DIR/state.json" 2>/dev/null || true
-            [ ! -e "$LEGACY_DIR/state.json" ] && echo "[fn-wg-web] 已清理与持久卷中完全一致的旧 state.json（$LEGACY_DIR/state.json, ${ds}B）"
+            [ ! -e "$LEGACY_DIR/state.json" ] && echo "[fn-wg-web] 已清理与持久卷中完全一致的旧 state.json（$LEGACY_DIR/state.json）"
+        else
+            echo "[fn-wg-web] 旧 state.json 与持久卷内容不同，保留原件: $LEGACY_DIR/state.json"
         fi
     fi
 else
-    _safe_migrate_file "$LEGACY_DIR/state.json" "$DATA_DIR/state.json"
-    if [ ! -f "$DATA_DIR/state.json" ] && [ ! -f "$LEGACY_DIR/state.json" ]; then
+    _safe_migrate_file "$LEGACY_DIR/state.json" "$STATE_FILE"
+    if [ ! -f "$STATE_FILE" ] && [ ! -f "$LEGACY_DIR/state.json" ]; then
         echo "[fn-wg-web] 全新安装，无历史 state.json"
     fi
 fi
@@ -118,39 +155,173 @@ if [ -d "$LEGACY_DIR" ]; then
     [ ! -d "$LEGACY_DIR" ] && echo "[fn-wg-web] 旧运行目录 $LEGACY_DIR 已空，已清理壳目录"
 fi
 
-# ===== 5) 按容器实况设置 deployed ===========================================
-if [ -f "$DATA_DIR/state.json" ]; then
-    if docker inspect wireguard >/dev/null 2>&1; then
-        python3 -c "
+# ===== 5) 按容器实况设置 deployed（docker 不可用时只跳过，绝不改写 deployed）=====
+# docker 调用统一加 10 秒超时（无 timeout 命令时退化为直接调用）
+_docker() {
+    if command -v timeout >/dev/null 2>&1; then
+        timeout 10 docker "$@"
+    else
+        docker "$@"
+    fi
+}
+
+# 原子改写 state.json：写 *.tmp → fsync → os.replace → chmod 600
+# 路径通过 sys.argv 传入（不做单引号拼接，路径含空格/引号也安全）
+_set_deployed() {
+    local val="$1"
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo "[fn-wg-web] 警告: 缺少 python3，跳过 state.json 状态更新"
+        return 0
+    fi
+    if python3 - "$STATE_FILE" "$val" <<'PY'
 import json
-p = '$DATA_DIR/state.json'
-s = json.load(open(p))
-s.setdefault('container', {})['deployed'] = True
-json.dump(s, open(p, 'w'), ensure_ascii=False, indent=2)
-" 2>/dev/null || true
+import os
+import sys
+
+p = sys.argv[1]
+deployed = sys.argv[2] == "True"
+tmp = p + ".tmp"
+try:
+    with open(p, "r", encoding="utf-8") as fh:
+        state = json.load(fh)
+    state.setdefault("container", {})["deployed"] = deployed
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(state, fh, ensure_ascii=False, indent=2)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, p)
+    os.chmod(p, 0o600)
+except Exception as exc:
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    sys.stderr.write("update state.json failed: %s\n" % exc)
+    sys.exit(1)
+PY
+    then
+        return 0
+    fi
+    echo "[fn-wg-web] 警告: 更新 state.json 的 container.deployed 失败（原文件保持不变）"
+}
+
+if [ -f "$STATE_FILE" ]; then
+    if ! command -v docker >/dev/null 2>&1; then
+        echo "[fn-wg-web] 警告: 未检测到 docker，跳过容器状态探测（不改写 deployed）"
+    elif ! _docker info >/dev/null 2>&1; then
+        echo "[fn-wg-web] 警告: docker 服务未就绪，跳过容器状态探测（不改写 deployed）"
+    elif _docker inspect wireguard >/dev/null 2>&1; then
+        _set_deployed True
         echo "[fn-wg-web] 检测到 wireguard 容器仍在运行，状态保持已部署，无需重新部署"
     else
-        python3 -c "
-import json
-p = '$DATA_DIR/state.json'
-s = json.load(open(p))
-s.setdefault('container', {})['deployed'] = False
-json.dump(s, open(p, 'w'), ensure_ascii=False, indent=2)
-" 2>/dev/null || true
+        _set_deployed False
     fi
+fi
+
+# 强制重启管理服务：安装只替换磁盘文件，内存里仍是旧代码的进程会继续用旧逻辑
+# 服务（例如 0.5.0 的 X-Frame-Options: DENY 会让面板一直白屏）。这里停掉再启动。
+# 注意：cmd 目录在应用根目录（TRIM_APPDEST 的上一级），不在 target 里——
+# 旧写法 "$APPDEST/cmd/main" 永远不存在，导致重启分支从不执行（0.5.4 修正）。
+# run-as=package：把数据目录与程序目录交给应用用户，保证降权后的服务可读写
+RUN_AS="${TRIM_RUN_USERNAME:-${TRIM_USERNAME:-}}"
+if [ "$(id -u)" = "0" ] && [ -n "$RUN_AS" ]; then
+    chown -R "$RUN_AS" "$DATA_DIR" 2>/dev/null || true
+    if [ -n "${TRIM_APPDEST:-}" ] && [ -d "${TRIM_APPDEST}" ]; then
+        chown -R "$RUN_AS" "$TRIM_APPDEST" 2>/dev/null || true
+    fi
+    chmod 0700 "$DATA_DIR" 2>/dev/null || true
+fi
+
+# fnpack 官方打包器会把成员模式统一写成 0666（文件）/0777（目录），
+# 安装后按最小权限收紧：目录 0755、程序与静态资源 0644、生命周期脚本 0755。
+# 不收紧会有两个后果：1) cmd/main 没有可执行位，下面的 restart 分支直接跳过；
+# 2) wg-manager.py 等文件全局可写，本机任意用户都能改写服务端代码。
+if [ -n "${TRIM_APPDEST:-}" ] && [ -d "${TRIM_APPDEST}" ]; then
+    find "$TRIM_APPDEST" -type d -exec chmod 0755 {} \; 2>/dev/null || true
+    find "$TRIM_APPDEST" -type f -exec chmod 0644 {} \; 2>/dev/null || true
+fi
+_MODE_APPDIR="$(cd "${TRIM_APPDEST:-.}/.." 2>/dev/null && pwd || true)"
+if [ -n "$_MODE_APPDIR" ] && [ -d "$_MODE_APPDIR/cmd" ]; then
+    chmod 0755 "$_MODE_APPDIR/cmd"/* 2>/dev/null || true
+fi
+
+APPDEST="${TRIM_APPDEST:-/usr/local/apps/@appcenter/fn-wg-web/target}"
+APPDIR="$(cd "$APPDEST/.." 2>/dev/null && pwd || echo "$APPDEST")"
+MAIN="$APPDIR/cmd/main"
+if [ ! -x "$MAIN" ] && [ -x "$(dirname "$0")/main" ]; then
+    MAIN="$(dirname "$0")/main"
+fi
+
+# ===== 5.6) Docker Compose：旧容器让位 + 预生成 .env =========================
+# 容器现在由 config/resource 的 docker-project 声明、由 fnOS 用 compose 管理；
+# 旧版本 docker run 创建的同名容器没有 compose 标签，compose 会因重名失败，先移除
+# （配置数据在宿主机映射目录里，不受影响）。.env 必须在 fnOS 拉起容器前写好。
+if command -v docker >/dev/null 2>&1; then
+    _proj="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' wireguard 2>/dev/null || true)"
+    if [ -n "$_proj" ] && [ "$_proj" != "fn-wg-web" ]; then
+        docker rm -f wireguard >/dev/null 2>&1 || true
+    elif [ -z "$_proj" ] && docker inspect wireguard >/dev/null 2>&1; then
+        echo "[fn-wg-web] 移除旧版 docker run 容器（配置数据保留在映射目录）"
+        docker rm -f wireguard >/dev/null 2>&1 || true
+    fi
+fi
+MANAGER_ENV="$APPDEST/wg-manager.py"
+if [ ! -f "$MANAGER_ENV" ]; then
+    MANAGER_ENV="$(dirname "$0")/../wg-manager.py"
+fi
+if [ -f "$MANAGER_ENV" ]; then
+    _env_ok=1
+    if [ "$(id -u)" = "0" ] && [ -n "$RUN_AS" ]; then
+        runuser -u "$RUN_AS" -- python3 "$MANAGER_ENV" --write-compose-env >/dev/null 2>&1 || _env_ok=0
+    else
+        python3 "$MANAGER_ENV" --write-compose-env >/dev/null 2>&1 || _env_ok=0
+    fi
+    if [ "$_env_ok" = "1" ]; then
+        echo "[fn-wg-web] 已生成 docker/.env（容器端口/网段/目录）"
+    else
+        echo "[fn-wg-web] 警告: 生成 docker/.env 失败，容器将使用 compose 默认值"
+    fi
+fi
+if [ -x "$MAIN" ]; then
+    "$MAIN" stop >/dev/null 2>&1 || true
+    sleep 1
+    _pat="python3 .*wg-manager\.py --socket ${APPDEST}/app.sock"
+    if pgrep -f "$_pat" >/dev/null 2>&1; then
+        pkill -f "$_pat" 2>/dev/null || true
+        sleep 1
+        pkill -9 -f "$_pat" 2>/dev/null || true
+    fi
+    if "$MAIN" start >/dev/null 2>&1; then
+        echo "[fn-wg-web] 管理服务已启动"
+    else
+        _fail "管理服务启动失败，请查看 ${TRIM_PKGVAR:-/var/apps/fn-wg-web/var}/fn-wg-web.log"
+    fi
+else
+    echo "[fn-wg-web] 警告: 未找到 $MAIN，无法自动重启管理服务"
 fi
 
 # ===== 6) 校验桌面图标注册文件 ===============================================
 OK=1
-if [ ! -f "$TARGET/ui/config" ]; then
-    echo "[fn-wg-web] 错误: target/ui/config 不存在，桌面图标将无法注册"
+# 0.6.0：兼容两种打包布局——自研打包把 ui/ 放在 target，fnpack 把 app/ 内容解到应用根目录；
+# 系统还会创建 /var/apps_ui/<app> 链接，三者取先命中者。
+UI_BASE="$TARGET/ui"
+if [ ! -f "$UI_BASE/config" ] && [ -f "$APPDIR/ui/config" ]; then
+    UI_BASE="$APPDIR/ui"
+fi
+if [ ! -f "$UI_BASE/config" ] && [ -L "$UI_LINK" ] && [ -f "$UI_LINK/config" ]; then
+    UI_BASE="$UI_LINK"
+fi
+if [ ! -f "$UI_BASE/config" ]; then
+    echo "[fn-wg-web] 警告: 未找到 ui/config（已查 $TARGET/ui、$APPDIR/ui、$UI_LINK），桌面图标将无法注册"
     OK=0
 else
-    echo "[fn-wg-web] ui/config 就位，图标定义正常"
+    echo "[fn-wg-web] ui/config 已就位: $UI_BASE/config"
 fi
-if [ ! -f "$TARGET/ui/images/icon.png" ]; then
-    echo "[fn-wg-web] 警告: target/ui/images/icon.png 缺失，图标可能显示异常"
-fi
+for _icon in icon_64.png icon_256.png; do
+    if [ ! -f "$UI_BASE/images/$_icon" ]; then
+        echo "[fn-wg-web] 警告: $UI_BASE/images/$_icon 缺失，桌面图标可能显示异常"
+    fi
+done
 if [ -L "$UI_LINK" ]; then
     echo "[fn-wg-web] 桌面图标链接已建立: $UI_LINK -> $(readlink "$UI_LINK")"
 else
@@ -158,5 +329,8 @@ else
     echo "[fn-wg-web] 若应用中心未自动注册，请重启应用中心服务刷新桌面: systemctl restart trim_app_center.service"
 fi
 
-[ "$OK" -eq 1 ] && echo "[fn-wg-web] 安装完成，桌面图标注册文件齐全"
-exit 0
+if [ "$OK" -eq 1 ]; then
+    echo "[fn-wg-web] 安装完成，桌面图标注册文件齐全"
+    exit 0
+fi
+_fail "关键文件缺失，安装校验失败，请检查安装包完整性"
