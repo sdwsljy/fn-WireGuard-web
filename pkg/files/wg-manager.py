@@ -39,7 +39,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import quote, urlparse
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 
 # 进程启动时刻（用于 /__ping 报告运行时长，排查白屏时很关键）
 _BOOT_TS = time.time()

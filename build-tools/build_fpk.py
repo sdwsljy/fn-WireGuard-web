@@ -24,7 +24,7 @@ FILES_DIR = os.path.join(ROOT, "pkg", "files")
 FNOS_DIR = os.path.join(ROOT, "pkg", "fnos")
 DIST_DIR = os.path.join(ROOT, "dist")
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 APPNAME = "fn-wg-web"
 
 # 打进 fpk 的必需文件（与 pkg/fnos 现有目录完全对应；缺失即中止构建）

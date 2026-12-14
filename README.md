@@ -1,7 +1,7 @@
 # WireGuard 管理器（fn-wg-web）
 
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-1.1.0-green.svg)](#)
+[![Version](https://img.shields.io/badge/version-1.1.1-green.svg)](#)
 [![Platform](https://img.shields.io/badge/platform-fnOS%20x86_64%20%7C%20arm64-orange.svg)](#)
 [![Docker](https://img.shields.io/badge/docker-linuxserver%2Fwireguard-lightgrey.svg)](#)
 
@@ -31,7 +31,7 @@
 
 系统要求：fnOS（Debian 12，x86_64 / arm64）、已启用 Docker（应用以普通用户 `package` 运行，通过 `docker` 组访问 Docker）；公网接入需要公网 IP 或 DDNS 域名，并在路由器转发对应 UDP 端口。
 
-1. 下载 `dist/fn-wg-web_1.1.0_all.fpk`
+1. 下载 `dist/fn-wg-web_1.1.1_all.fpk`
 2. 登录飞牛 NAS 桌面 → 应用中心 → 左下角「手动安装」→ 选择 fpk 上传安装
 3. 桌面出现「WireGuard 管理器」图标，打开应用
 4. **首次使用先完成初始化**：打开后会自动进入「网络设置」页（概览页也会显示「服务器尚未初始化」横幅，点「开始初始化」同样跳转）。确认 UDP 端口、内网网段与公网地址后点 **「完成初始化」**，系统随即生成服务器密钥并自动下发一次配置

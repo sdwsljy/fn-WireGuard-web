@@ -2,6 +2,13 @@
 
 所有重要变更记录在此文件。格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.1] - 2026-12-14
+
+### 变更
+
+- `pkg/fnos/manifest` 的 `maintainer_url` / `distributor_url` 从 `https://club.fnnas.com` 改为 `https://github.com/sdwsljy`（与 115 项目保持一致），应用中心详情页的维护者/发行者可点击跳转到 GitHub
+- 版本号同步为 1.1.1；功能与 1.1.0 相同
+
 ## [1.1.0] - 2026-12-08
 
 ### 新增
